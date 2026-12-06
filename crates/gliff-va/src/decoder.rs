@@ -15,7 +15,7 @@ use crate::h264::annexb::{nal_units, NAL_IDR, NAL_PPS, NAL_SLICE, NAL_SPS};
 use crate::h264::parser::{
     parse_pps, parse_slice_header, parse_sps, Mmco, Pps, ScalingLists, SliceHeader, SliceType, Sps,
 };
-use crate::surface::{Surface, UsageHint};
+use crate::surface::{PrimeDescriptor, Surface, UsageHint};
 use crate::{Error, Result};
 
 #[derive(Clone, Copy)]
@@ -30,10 +30,10 @@ struct Stream {
     context: Context,
     /// One per DPB slot, then the spare.
     surfaces: Vec<Surface>,
-    /// Each surface exported once, before its first decode: v4l2-request
-    /// drivers fix the capture memory mode on the first decode and refuse
-    /// surfaces exported afterwards.
-    exports: Vec<crate::surface::PrimeDescriptor>,
+    /// `surfaces` exported, in the same order, before the first decode:
+    /// v4l2-request drivers fix the capture memory mode on the first decode
+    /// and refuse a surface exported after that but before its own decode.
+    exports: Vec<PrimeDescriptor>,
     slots: Vec<Option<DpbPicture>>,
     /// The surface the last `decode` returned, valid until the next one.
     last_output: Option<usize>,
@@ -100,7 +100,7 @@ impl H264Decoder {
     }
 
     /// The dmabuf exports of `surfaces`, taken before any decode.
-    pub fn exports(&self) -> &[crate::surface::PrimeDescriptor] {
+    pub fn exports(&self) -> &[PrimeDescriptor] {
         self.stream.as_ref().map_or(&[], |s| s.exports.as_slice())
     }
 
@@ -281,12 +281,12 @@ impl H264Decoder {
         let surfaces = (0..dpb_slots + 1)
             .map(|_| Surface::new_nv12(&self.display, cw, ch, UsageHint::Decoder))
             .collect::<Result<Vec<_>>>()?;
+        let targets: Vec<&Surface> = surfaces.iter().collect();
+        let context = Context::new(&self.display, &self.config, cw, ch, &targets)?;
         let exports = surfaces
             .iter()
             .map(Surface::export)
             .collect::<Result<Vec<_>>>()?;
-        let targets: Vec<&Surface> = surfaces.iter().collect();
-        let context = Context::new(&self.display, &self.config, cw, ch, &targets)?;
         tracing::info!(
             coded = format!("{cw}x{ch}"),
             dpb_slots,
